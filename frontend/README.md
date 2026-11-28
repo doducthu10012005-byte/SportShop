@@ -59,6 +59,7 @@ python -B frontend/tests/auth_browser.py --admin-stock --cert $frontendCert --ke
 python -B frontend/tests/auth_browser.py --admin-orders --cert $frontendCert --key $frontendKey
 python -B frontend/tests/auth_browser.py --admin-payments --cert $frontendCert --key $frontendKey
 python -B frontend/tests/auth_browser.py --admin-customers --cert $frontendCert --key $frontendKey
+python -B frontend/tests/auth_browser.py --admin-full --cert $frontendCert --key $frontendKey
 ~~~
 
 ## Tổng quan quản trị

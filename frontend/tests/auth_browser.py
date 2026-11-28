@@ -1,6 +1,7 @@
 """Run the Auth browser tests against two isolated localhost HTTPS origins."""
 
 import argparse
+from base64 import b64decode
 import json
 import mimetypes
 import os
@@ -49,8 +50,23 @@ def run(args, temp_path):
     admin_stock = None
     admin_orders = None
     admin_customers = None
+    force_admin_password = False
     test_module = "auth_browser.js"
-    if args.dashboard:
+    if args.admin_full:
+        from dashboard_fixture import DashboardFixture
+        from admin_catalog_fixture import AdminCatalogFixture
+        from admin_stock_fixture import AdminStockFixture
+        from admin_payments_fixture import AdminPaymentsFixture
+        from admin_customers_fixture import AdminCustomersFixture
+
+        dashboard = DashboardFixture()
+        catalog_admin = AdminCatalogFixture()
+        admin_stock = AdminStockFixture()
+        admin_orders = AdminPaymentsFixture()
+        admin_customers = AdminCustomersFixture()
+        catalog_admin.tables["products"][0].update(productName="Giày thử", variants=admin_stock.variants)
+        test_module = "admin_full_browser.js"
+    elif args.dashboard:
         from dashboard_fixture import DashboardFixture
         dashboard = DashboardFixture()
         test_module = "dashboard_browser.js"
@@ -140,7 +156,18 @@ def run(args, temp_path):
             bearer = self.headers.get("Authorization")
             with fixture.mutex:
                 fixture.calls[path] = fixture.calls.get(path, 0) + 1
-            if dashboard and path in ("admin/statistics/revenue", "admin/orders"):
+            if args.admin_full and path == "/uploads/products/1/fixture.png" and self.command == "GET":
+                png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS2QAAAAASUVORK5CYII=")
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.end_headers()
+                self.wfile.write(png)
+                return
+            if args.admin_full and path.startswith("admin/") and bearer in fixture.tokens:
+                if force_admin_password or fixture.user["mustChangePassword"]:
+                    return self.error(403, "PASSWORD_CHANGE_REQUIRED", "Bạn cần đổi mật khẩu.")
+            if dashboard and (path == "admin/statistics/revenue" or args.dashboard and path == "admin/orders"):
                 return dashboard.dispatch(self, path, bearer in fixture.tokens, fixture.user, parse_qs(urlsplit(self.path).query))
             if args.admin_payments and path == "payment-methods":
                 return self.success([{"paymentMethodId": 1, "methodCode": "COD", "methodName": "COD"}])
@@ -242,6 +269,7 @@ def run(args, temp_path):
             self.wfile.write(body)
 
         def do_GET(self):
+            nonlocal force_admin_password
             parsed = urlsplit(self.path)
             if parsed.path == "/js/config.js":
                 return self.send_text(f'export const API_BASE_URL = "{api_origin}/api/v1";', "text/javascript")
@@ -270,6 +298,10 @@ def run(args, temp_path):
                     elif action == "revoke-session":
                         fixture.cookie = None
                         fixture.tokens.clear()
+                    elif action == "admin-full-force":
+                        force_admin_password = True
+                    elif action == "admin-full-normal":
+                        force_admin_password = False
                     result = {"calls": fixture.calls, "hasCookie": fixture.cookie is not None,
                               "concurrent": fixture.concurrent, "maxConcurrent": fixture.max_concurrent}
                     if cart:
@@ -310,6 +342,7 @@ def run(args, temp_path):
         try:
             with subprocess.Popen(
                 [args.chrome, "--headless=new", "--no-first-run", "--disable-extensions", "--disable-background-networking",
+                 *(["--disable-popup-blocking"] if args.admin_full else []),
                  f"--user-data-dir={temp_path}", front_origin + "/__auth_qa"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             ) as chrome:
@@ -343,6 +376,7 @@ if __name__ == "__main__":
     suite.add_argument("--admin-orders", action="store_true", help="Run the Admin order management scenarios.")
     suite.add_argument("--admin-payments", action="store_true", help="Run the Admin payment and refund scenarios.")
     suite.add_argument("--admin-customers", action="store_true", help="Run the Admin customer management scenarios.")
+    suite.add_argument("--admin-full", action="store_true", help="Run cross-module Admin navigation and session scenarios.")
     parser.add_argument("--chrome", default=os.path.join(os.environ.get("ProgramFiles", ""), "Google", "Chrome",
                                                        "Application", "chrome.exe"))
     with tempfile.TemporaryDirectory(prefix="SportShop-AuthChromium-", ignore_cleanup_errors=True) as profile:
