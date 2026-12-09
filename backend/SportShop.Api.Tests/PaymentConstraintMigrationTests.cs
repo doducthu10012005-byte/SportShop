@@ -10,6 +10,7 @@ public sealed class PaymentConstraintMigrationTests
 {
     private const string Initial = "20261120150911_InitialCreate";
     private const string Upgrade = "20261121115336_RequireReceivedAmountForCollectedPayments";
+    private const string BankSnapshotUpgrade = "20261208154401_AddBankTransferPaymentSnapshot";
     private const string Constraint = "CK_Payments_Status_ReceivedAmount_PaidAt";
     private const decimal Amount = 100.25m;
     private static readonly DateTime Created = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -34,19 +35,26 @@ public sealed class PaymentConstraintMigrationTests
                 order.StatusId = 5;
                 order.CancelReason = "Test";
             }
-            order.Payments.Add(new Payment
-            {
-                PaymentMethodId = 2, PaymentStatus = status, Amount = Amount, ReceivedAmount = Collected(status) ? Amount : null,
-                TransactionCode = Collected(status) ? "TEST-" + status : null,
-                PaidAt = Collected(status) ? Created.AddHours(1) : null, ExpiresAt = Created.AddDays(1),
-                RefundedAt = status == "Refunded" ? Created.AddDays(2) : null,
-                CreatedAt = Created, UpdatedAt = Created.AddDays(2)
-            });
             db.Orders.Add(order);
         }
         var spare = NewOrder("probe");
         db.Orders.Add(spare);
         await db.SaveChangesAsync();
+        foreach (var status in Statuses)
+        {
+            // Seed only columns available in InitialCreate, even when the current EF model has new fields.
+            var orderId = db.Orders.Local.Single(o => o.OrderCode == status).OrderId;
+            var received = Collected(status) ? Amount : (decimal?)null;
+            var transaction = Collected(status) ? "TEST-" + status : null;
+            var paid = Collected(status) ? Created.AddHours(1) : (DateTime?)null;
+            var refunded = status == "Refunded" ? Created.AddDays(2) : (DateTime?)null;
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT dbo.Payments (OrderId, PaymentMethodId, Amount, ReceivedAmount, PaymentStatus, TransactionCode,
+                    ExpiresAt, PaidAt, RefundedAt, CreatedAt, UpdatedAt)
+                VALUES ({orderId}, 2, {Amount}, {received}, {status}, {transaction},
+                    {Created.AddDays(1)}, {paid}, {refunded}, {Created}, {Created.AddDays(2)})
+                """);
+        }
         db.ChangeTracker.Clear();
         return spare.OrderId;
     }
@@ -54,6 +62,33 @@ public sealed class PaymentConstraintMigrationTests
     private static Task<string> PaymentRows(SportShopDbContext db) => db.Database.SqlQueryRaw<string>("""
         SELECT (SELECT * FROM dbo.Payments ORDER BY PaymentId FOR JSON PATH, INCLUDE_NULL_VALUES) AS [Value]
         """).SingleAsync();
+
+    [SqlDevelopmentFact]
+    public Task BankSnapshotMigrationPreservesHistoricalPaymentsWithoutBackfill() => TemporarySqlDatabase.Run(async (_, options) =>
+    {
+        await using var db = new SportShopDbContext(options);
+        await Seed(db);
+        Task<string> OriginalColumns() => db.Database.SqlQueryRaw<string>("""
+            SELECT (SELECT PaymentId, OrderId, PaymentMethodId, Amount, ReceivedAmount, PaymentStatus, TransactionCode,
+                           ExpiresAt, PaidAt, RefundedAt, CreatedAt, UpdatedAt
+                    FROM dbo.Payments ORDER BY PaymentId FOR JSON PATH, INCLUDE_NULL_VALUES) AS [Value]
+            """).SingleAsync();
+        var before = await OriginalColumns();
+        await db.Database.MigrateAsync(BankSnapshotUpgrade);
+        Assert.Equal(new[] { Initial, Upgrade, BankSnapshotUpgrade }, await db.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(before, await OriginalColumns());
+        Assert.All(await db.Payments.AsNoTracking().ToListAsync(), payment =>
+        {
+            Assert.Null(payment.BankName);
+            Assert.Null(payment.BankAccountNumber);
+            Assert.Null(payment.BankTransferReference);
+        });
+        var error = await Assert.ThrowsAsync<SqlException>(() => db.Database.ExecuteSqlRawAsync("""
+            UPDATE dbo.Payments SET BankName = N'Test' WHERE PaymentStatus = 'Pending'
+            """));
+        Assert.Equal(547, error.Number);
+        Assert.Contains("CK_Payments_BankTransferSnapshot", error.Message);
+    }, Upgrade);
 
     // SingleAsync also verifies that the named constraint exists, is enabled and trusted.
     private static Task<string> TrustedDefinition(SportShopDbContext db) => db.Database.SqlQuery<string>($"""

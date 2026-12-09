@@ -21,7 +21,7 @@ public sealed class OrdersController(Checkout checkout, OrderReader reader, Orde
 
     [HttpGet("{orderId:int}")]
     public async Task<IActionResult> Detail(int orderId, CancellationToken ct) =>
-        Ok(new { success = true, message = "OK", data = await reader.Detail(UserId, orderId, ct) });
+        Ok(new { success = true, message = "OK", data = await reader.Detail(UserId, orderId, ct, includeBankTransferInstructions: true) });
 
     [HttpPost("{orderId:int}/cancel")]
     public async Task<IActionResult> Cancel(int orderId, CancelOrderRequest input, CancellationToken ct) =>

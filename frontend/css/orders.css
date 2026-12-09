@@ -20,6 +20,9 @@
 .order-facts dt { color: var(--muted); }
 .order-facts dd { margin: 0; font-weight: 650; white-space: pre-wrap; }
 .order-money { border-top: 1px solid var(--line); padding-top: .45rem; }
+.order-bank { border-top: 1px solid var(--line); margin-top: 1rem; }
+.order-bank-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.order-bank [role="status"]:empty { margin: 0; }
 .order-text { white-space: pre-wrap; }
 .order-timeline { margin: .6rem 0 0; padding-left: 1.25rem; }
 .order-timeline li { padding: .2rem 0 .65rem .25rem; }

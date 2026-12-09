@@ -718,7 +718,7 @@ Ví dụ 1: đơn COD đã giao.
     "payment": {
       "methodCode": "COD", "methodName": "Thanh toán khi nhận hàng",
       "paymentStatus": "Paid", "amount": 1180000, "receivedAmount": 1180000,
-      "expiresAt": null, "isOverdue": false,
+      "expiresAt": null, "isOverdue": false, "bankTransferInstructions": null,
       "paidAt": "2026-11-08T08:45:00Z", "refundedAt": null
     },
     "items": [
@@ -750,7 +750,7 @@ Ví dụ 2: đơn chuyển khoản đã thu tiền rồi bị hủy, chờ hoàn
     "payment": {
       "methodCode": "BANK_TRANSFER", "methodName": "Chuyển khoản ngân hàng",
       "paymentStatus": "RefundPending", "amount": 3200000, "receivedAmount": 3200000,
-      "expiresAt": "2026-11-13T03:00:00Z", "isOverdue": false,
+      "expiresAt": "2026-11-13T03:00:00Z", "isOverdue": false, "bankTransferInstructions": null,
       "paidAt": "2026-11-12T08:30:00Z", "refundedAt": null
     },
     "items": [
@@ -777,7 +777,24 @@ Các trường `payment` (server trả **khoản thanh toán mới nhất** củ
 | `isOverdue` | **Trường suy ra, chỉ đọc:** `true` khi `paymentStatus = Pending`, có `expiresAt` và `CurrentTime >= expiresAt` (đồng hồ SQL Server): "quá hạn, chờ hủy", hàng vẫn đang giữ cho tới khi Background Service hủy. Xem `[NEEDS DECISION]` mục 11, điểm 9 |
 | `paidAt` | Thời điểm **hệ thống ghi nhận** thanh toán (không phải lúc khách chuyển tiền); với chuyển khoản luôn nhỏ hơn `expiresAt`; `null` nếu chưa thu |
 | `refundedAt` | Thời điểm hoàn tiền thực tế **hoàn tất** được xác nhận; chỉ có khi `Refunded` |
+| `bankTransferInstructions` | Có trong chi tiết đơn Customer. Giá trị là object bên dưới khi được phép hiển thị hoặc `null` nếu không có hướng dẫn. |
 | `transactionCode` | **Chỉ có trong response của Admin** (mục 7.4), không có ở API khách hàng |
+
+Ví dụ `payment.bankTransferInstructions` cho chuyển khoản đủ điều kiện, với dữ liệu minh họa:
+
+```json
+{
+  "bankName": "Ngân hàng kiểm thử",
+  "accountNumber": "0000000000",
+  "transferReference": "SP20261114-0001",
+  "validForMilliseconds": 3600000
+}
+```
+
+- Chỉ `GET /api/v1/orders/{orderId}` của chủ đơn trả object này khi phương thức là `BANK_TRANSFER`, khoản còn `Pending`, đơn ở `PENDING` hoặc `CONFIRMED`, thời gian UTC của SQL Server còn trước `expiresAt` và khoản có đủ snapshot. API chi tiết trả `404` cho đơn của người khác. API danh sách và các API Admin giữ nguyên response.
+- Tên ngân hàng, số tài khoản dạng chuỗi và nội dung chuyển khoản được chụp khi tạo khoản thanh toán. Số tiền và hạn dùng `payment.amount` và `payment.expiresAt`. `validForMilliseconds` là thời gian còn lại tại lần đọc theo giờ SQL Server để giao diện ẩn hướng dẫn khi phiên xem kéo dài tới hạn mà không dựa vào giờ hệ thống của trình duyệt.
+- Với khoản chuyển khoản cũ thiếu snapshot, API trả `null`. Giao diện thông báo không có thông tin nhận tiền cho đơn và hướng dẫn liên hệ cửa hàng. Hệ thống không suy ra tài khoản từ cấu hình hiện tại. Với COD, khoản đã thanh toán, hoàn tiền, đơn hủy hoặc quá hạn, API cũng trả `null` và giao diện ẩn hướng dẫn.
+- Phản hồi đặt hàng `201` tiếp tục trả `payment.instructions` theo định dạng hiện tại. Thay đổi cấu hình nhận tiền chỉ áp dụng cho khoản tạo sau đó.
 
 `statusHistory` chính là dữ liệu cho tính năng **theo dõi trạng thái đơn hàng** (dòng thời gian); dòng do hệ thống tự ghi (hủy do hết hạn) không có người thao tác. Giá/tên/ảnh lấy từ `OrderItems` (đã chụp), không từ sản phẩm hiện tại (BR-09). Đơn không thuộc user → `404`.
 

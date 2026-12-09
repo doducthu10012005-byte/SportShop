@@ -14,6 +14,10 @@ const notice = document.querySelector("[data-order-notice]");
 const list = document.querySelector("[data-orders-list]");
 const pager = list.querySelector("nav");
 const detail = document.querySelector("[data-order-detail]");
+const bank = detail.querySelector("[data-bank-instructions]");
+const bankUnavailable = detail.querySelector("[data-bank-unavailable]");
+const bankActions = bank.querySelector("[data-bank-actions]");
+const bankFeedback = bank.querySelector("[data-bank-feedback]");
 const cancel = document.querySelector("[data-open-cancel]");
 const refresh = document.querySelector("[data-refresh-order]");
 const dialog = document.querySelector("[data-cancel-dialog]");
@@ -34,6 +38,7 @@ let order;
 let reading = false;
 let cancelling = false;
 let uncertain = false;
+let bankTimer;
 
 filter.elements.statusCode.value = query.statusCode ?? "";
 filter.elements.sort.value = query.sort;
@@ -105,13 +110,62 @@ function facts(selector, values) {
   }));
 }
 
+function clearBankInstructions() {
+  clearTimeout(bankTimer);
+  bank.hidden = bankUnavailable.hidden = true;
+  bank.querySelector("[data-bank-facts]").replaceChildren();
+  bankActions.replaceChildren();
+  bankFeedback.textContent = "";
+}
+
+function showBankInstructions(payment, status, requestedAt) {
+  if (payment?.methodCode !== "BANK_TRANSFER" || payment.paymentStatus !== "Pending" ||
+      !["PENDING", "CONFIRMED"].includes(status) || payment.isOverdue !== false || !payment.expiresAt) return;
+  const instructions = payment.bankTransferInstructions;
+  if (!instructions) {
+    bankUnavailable.hidden = false;
+    return;
+  }
+  const { bankName, accountNumber, transferReference, validForMilliseconds } = instructions;
+  if (typeof bankName !== "string" || !bankName.trim() ||
+      typeof accountNumber !== "string" || !/^[0-9]+$/.test(accountNumber) ||
+      typeof transferReference !== "string" || !transferReference.trim() ||
+      !Number.isSafeInteger(validForMilliseconds) || validForMilliseconds <= 0) return;
+  // Use the server's remaining time and conservatively include time spent on the request.
+  const deadline = requestedAt + validForMilliseconds;
+  if (performance.now() >= deadline) return;
+
+  facts("[data-bank-facts]", [["Ngân hàng", bankName], ["Số tài khoản", accountNumber],
+    ["Số tiền", money(payment.amount)], ["Nội dung chuyển khoản", transferReference],
+    ["Hạn thanh toán (giờ Việt Nam)", dated(payment.expiresAt)]]);
+  for (const [label, value] of [["số tài khoản", accountNumber], ["nội dung chuyển khoản", transferReference]]) {
+    const button = element("button", "button button-outline", "Sao chép " + label);
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      if (!button.isConnected || bank.hidden || performance.now() >= deadline) return;
+      let message = "Đã sao chép " + label + ".";
+      try { await navigator.clipboard.writeText(value); }
+      catch { message = "Chưa sao chép được. Bạn có thể chọn và sao chép nội dung hiển thị."; }
+      if (button.isConnected && !bank.hidden) bankFeedback.textContent = message;
+    });
+    bankActions.append(button);
+  }
+  bank.hidden = false;
+  function hideWhenExpired() {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) clearBankInstructions();
+    else bankTimer = setTimeout(hideWhenExpired, Math.min(Math.ceil(remaining), 2147483647));
+  }
+  hideWhenExpired();
+}
+
 function updateCancel() {
   cancel.hidden = order?.status.statusCode !== "PENDING" || uncertain;
   refresh.disabled = cancel.disabled = reading || cancelling;
   confirm.disabled = keep.disabled = cancelling;
 }
 
-function showDetail(data) {
+function showDetail(data, requestedAt) {
   const { status, payment, items, statusHistory } = data ?? {};
   if (data?.orderId !== orderId || !status?.statusCode || !Array.isArray(items) || !Array.isArray(statusHistory))
     throw new ApiError("Phản hồi chi tiết đơn hàng không hợp lệ.", { code: "INVALID_RESPONSE" });
@@ -137,9 +191,7 @@ function showDetail(data) {
     ["Ghi nhận thanh toán", payment.paidAt ? dated(payment.paidAt) : null],
     ["Ghi nhận hoàn tiền", payment.refundedAt ? dated(payment.refundedAt) : null]] : [["Thông tin", "Chưa có dữ liệu thanh toán"]]);
   detail.querySelector("[data-overdue]").hidden = payment?.isOverdue !== true;
-  const bank = detail.querySelector("[data-bank-instructions]");
-  bank.textContent = payment?.methodCode === "BANK_TRANSFER" && typeof payment.instructions === "string" ? payment.instructions.trim() : "";
-  bank.hidden = !bank.textContent;
+  showBankInstructions(payment, status.statusCode, requestedAt);
   detail.querySelector("[data-order-history]").replaceChildren(...statusHistory.map(entry => {
     const step = element("li");
     step.append(element("strong", "", entry.statusName), dated(entry.changedAt));
@@ -171,13 +223,15 @@ async function load(current) {
   retry.disabled = true;
   updateCancel();
   list.hidden = detail.hidden = true;
+  clearBankInstructions();
   setCatalogState(panel, "loading", "Đang tải đơn hàng");
   try {
+    const requestedAt = performance.now();
     const { data } = await authorizedRequest(detailView ? orderPath : "/orders", {
       query: detailView ? undefined : query, signal: AbortSignal.any([current.signal, AbortSignal.timeout(12000)])
     });
     if (current !== owner) return;
-    if (detailView) showDetail(data);
+    if (detailView) showDetail(data, requestedAt);
     else showList(data);
   } catch (error) {
     if (current !== owner) return;
@@ -204,6 +258,9 @@ function cancelError(message) {
 
 window.addEventListener("pageshow", event => {
   if (event.persisted && owner && !cancelling) void load(owner);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !bank.hidden && owner && !cancelling) void load(owner);
 });
 cancel.addEventListener("click", () => {
   if (cancel.disabled || cancel.hidden) return;
@@ -275,7 +332,8 @@ watchSession(({ phase, user, message }) => {
   filter.hidden = !owner || detailView;
   list.hidden = detail.hidden = true;
   title.textContent = detailView ? "Chi tiết đơn hàng" : "Đơn hàng của tôi";
-  detail.querySelectorAll("dl, ul, ol, [data-order-overview], [data-bank-instructions]").forEach(node => node.replaceChildren());
+  clearBankInstructions();
+  detail.querySelectorAll("dl, ul, ol, [data-order-overview]").forEach(node => node.replaceChildren());
   list.querySelector("ul").replaceChildren();
   cancelForm.reset();
   cancelError("");

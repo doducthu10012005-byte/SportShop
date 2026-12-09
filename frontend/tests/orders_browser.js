@@ -7,6 +7,7 @@ const title = frame => find(frame, "[data-state-title]").textContent;
 const detail = frame => find(frame, "[data-order-detail]");
 const timeline = frame => find(frame, "[data-order-history]");
 const cancel = frame => find(frame, "[data-open-cancel]");
+const bank = frame => find(frame, "[data-bank-instructions]");
 const dialog = frame => find(frame, "[data-cancel-dialog]");
 const notice = frame => find(frame, "[data-order-notice]").textContent;
 const posts = snapshot => snapshot.historyCalls.filter(call => call.method === "POST");
@@ -150,8 +151,7 @@ try {
   frame.remove();
 
   frame = await showOrder(2);
-  assert(!find(frame, "[data-bank-instructions]").hidden && detail(frame).textContent.includes("Hướng dẫn QA <span") &&
-    !find(frame, "[data-injected]"), "optional bank instructions render as text");
+  assert(bank(frame).hidden, "Paid bank transfer has no instructions");
   before = await control("cancel-concurrency");
   cancel(frame).click();
   confirm(frame, "Tôi đặt nhầm");
@@ -163,6 +163,66 @@ try {
   confirm(frame, "Tôi đặt nhầm");
   await until(() => !detail(frame).hidden && cancel(frame).hidden && detail(frame).textContent.includes("Đã xác nhận"), "409 reread");
   assert(timeline(frame).children.length === 2 && notice(frame).includes("chưa hoàn tất"), "409 refreshes state and hides cancel");
+  frame.remove();
+
+  frame = await showOrder(3);
+  assert(!bank(frame).hidden && bank(frame).textContent.includes("Ngân hàng QA <span") &&
+    bank(frame).textContent.includes("930.000") && bank(frame).textContent.includes("00001234") &&
+    bank(frame).textContent.includes("SP20261114-0003") && bank(frame).querySelector("time") &&
+    !find(frame, "[data-injected]"), "Pending bank transfer shows snapshot and deadline as text");
+  const copied = [];
+  Object.defineProperty(frame.contentWindow.navigator, "clipboard", {
+    configurable: true, value: { writeText: async value => { copied.push(value); } }
+  });
+  [...bank(frame).querySelectorAll("button")].forEach(button => button.click());
+  await until(() => bank(frame).querySelector("[role=status]").textContent.includes("Đã sao chép"), "copy notice");
+  assert(copied.join("|") === "00001234|SP20261114-0003", "copy preserves leading zeros and the full transfer reference");
+  before = await control();
+  frame.contentWindow.location.reload();
+  await until(async () => !bank(frame)?.hidden && countDetail(await control(), 3) > countDetail(before, 3), "reload instructions");
+  assert(bank(frame).textContent.includes("00001234"), "reload retrieves the snapshot from the API");
+  frame.remove();
+
+  for (const mode of ["bank-legacy", "bank-paid", "bank-cancelled", "bank-expired", "bank-refunded", "bank-overdue"]) {
+    await control(mode);
+    frame = await showOrder(3);
+    assert(bank(frame).hidden && !bank(frame).textContent.includes("00001234") &&
+      find(frame, "[data-bank-unavailable]").hidden === (mode !== "bank-legacy"), mode + " hides instructions");
+    frame.remove();
+  }
+  await control("bank-boundary");
+  frame = await showOrder(3);
+  assert(!bank(frame).hidden, "server duration initially permits viewing the instructions");
+  await until(() => bank(frame).hidden, "server duration elapsed");
+  assert(!bank(frame).textContent.includes("00001234"), "open page removes expired instructions");
+  frame.remove();
+  await control("bank-pending");
+  for (const width of [360, 1440]) {
+    frame = await open("/orders/?id=3", width);
+    await until(() => !bank(frame).hidden, "responsive instructions");
+    assert(frame.contentDocument.documentElement.scrollWidth <= width &&
+      bank(frame).querySelectorAll("button").length === 2, "instructions fit " + width + " px");
+    frame.remove();
+  }
+
+  frame = await showOrder(3);
+  let buyer = await open("/account/#profile");
+  await until(() => !find(buyer, "[data-account-view=profile]").hidden, "owner profile before logout");
+  find(buyer, "[data-account-view=profile] [data-logout]").click();
+  await until(() => !find(frame, "[data-orders-login]").hidden, "clear bank details on logout");
+  assert(bank(frame).hidden && !bank(frame).textContent.includes("00001234"), "logout clears bank data from the open order");
+  buyer.remove();
+  const otherBuyer = await login("customer-other");
+  await until(() => title(frame) === "Không tìm thấy đơn hàng", "another account receives 404");
+  assert(bank(frame).hidden && !bank(frame).textContent.includes("00001234"), "another customer cannot see the original bank details");
+  find(otherBuyer, "[data-account-view=profile] [data-logout]").click();
+  await until(() => !find(otherBuyer, "[data-account-view=login]").hidden, "other customer logout");
+  otherBuyer.remove();
+  before = await control();
+  buyer = await login("customer");
+  await until(() => !bank(frame).hidden, "owner signs in again");
+  assert(bank(frame).textContent.includes("00001234") && countDetail(await control(), 3) > countDetail(before, 3), "owner gets the snapshot again after signing in");
+  buyer.remove();
   frame.remove();
 
   frame = await showOrder(3);
