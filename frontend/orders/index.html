@@ -74,7 +74,13 @@
           <h2>Thanh toán</h2>
           <dl class="order-facts" data-order-payment></dl>
           <p class="order-notice" data-overdue hidden>Đã quá hạn thanh toán, đang chờ hệ thống xử lý.</p>
-          <p class="order-text" data-bank-instructions hidden></p>
+          <p class="order-notice" data-bank-unavailable hidden>Đơn này chưa có thông tin tài khoản nhận tiền để hiển thị lại. Vui lòng liên hệ cửa hàng trước khi chuyển khoản.</p>
+          <section class="order-bank" data-bank-instructions aria-labelledby="order-bank-title" hidden>
+            <h3 id="order-bank-title">Hướng dẫn chuyển khoản</h3>
+            <dl class="order-facts" data-bank-facts></dl>
+            <div class="order-bank-actions" data-bank-actions></div>
+            <p data-bank-feedback role="status"></p>
+          </section>
         </section>
         <section class="order-panel">
           <h2>Lịch sử trạng thái</h2>

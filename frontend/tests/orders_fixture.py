@@ -11,6 +11,7 @@ class OrdersFixture(CheckoutFixture):
         self.history_calls = []
         self.next_list_error = None
         self.next_cancel = None
+        self.bank_view = "bank-pending"
         self.history_orders = {n: self.make_order(n) for n in range(1, 5)}
 
     def make_order(self, number):
@@ -27,8 +28,6 @@ class OrdersFixture(CheckoutFixture):
                  "items": [{"orderItemId": number, "variantId": 5, "productName": "Sản phẩm snapshot <b data-injected>QA</b>",
                              "sku": "SNAPSHOT-QA", "sizeName": "M", "colorName": "Đen", "imageUrl": None,
                              "unitPrice": 450000, "quantity": 2, "lineTotal": 900000}], "statusHistory": []}
-        if number == 2:
-            order["payment"]["instructions"] = "Hướng dẫn QA <span data-injected>ngân hàng</span>"
         self.transition(order, "PENDING", "Chờ xác nhận")
         if number == 4:
             self.transition(order, "SHIPPING", "Đang giao")
@@ -44,6 +43,8 @@ class OrdersFixture(CheckoutFixture):
             self.next_list_error = action
         if action in ("cancel-conflict", "cancel-concurrency", "cancel-lost", "cancel-uncommitted", "cancel-invalid"):
             self.next_cancel = action
+        if action.startswith("bank-"):
+            self.bank_view = action
         return {**super().control(action), "historyCalls": self.history_calls[:]}
 
     def history(self, api, path, body, authorized, user, query):
@@ -52,6 +53,8 @@ class OrdersFixture(CheckoutFixture):
             return api.error(401, "TOKEN_EXPIRED", "Phiên đã hết hạn.")
         if user["role"] != "Customer":
             return api.error(403, "FORBIDDEN", "Không có quyền.")
+        if user["email"] == "customer-other@example.test":
+            return api.error(404, "NOT_FOUND", "Không tìm thấy đơn hàng.")
         if path == "orders":
             if self.next_list_error:
                 failure = self.next_list_error
@@ -80,6 +83,23 @@ class OrdersFixture(CheckoutFixture):
                 return api.success({**self.make_order(identifier), **receipt})
             return api.error(404, "NOT_FOUND", "Không tìm thấy đơn hàng.")
         if api.command == "GET":
+            if identifier == 3 and row["status"]["statusCode"] == "PENDING":
+                detail = deepcopy(row)
+                payment = detail["payment"]
+                payment["bankTransferInstructions"] = {
+                    "bankName": "Ngân hàng QA <span data-injected>ảnh</span>",
+                    "accountNumber": "00001234", "transferReference": row["orderCode"],
+                    "validForMilliseconds": 1600 if self.bank_view == "bank-boundary" else 3600000,
+                }
+                if self.bank_view == "bank-legacy":
+                    payment["bankTransferInstructions"] = None
+                if self.bank_view == "bank-overdue":
+                    payment["isOverdue"] = True
+                if self.bank_view in ("bank-paid", "bank-expired", "bank-refunded"):
+                    payment["paymentStatus"] = self.bank_view.removeprefix("bank-").capitalize()
+                if self.bank_view == "bank-cancelled":
+                    self.transition(detail, "CANCELLED", "Đã hủy")
+                return api.success(detail)
             return api.success(row)
         decision, self.next_cancel = self.next_cancel, None
         if decision == "cancel-invalid":

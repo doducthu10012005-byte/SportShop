@@ -85,7 +85,8 @@ public sealed class Checkout(SportShopDbContext db, IConfiguration config, ILogg
             Items = lines.Select(l => l.Item).ToList(),
             StatusHistories = [new() { ToStatusId = status.StatusId, ChangedBy = userId, ChangedAt = now }],
             Payments = [new() { PaymentMethodId = method.PaymentMethodId, PaymentStatus = "Pending",
-                Amount = subtotal + fee, ExpiresAt = expiresAt, CreatedAt = now, UpdatedAt = now }]
+                Amount = subtotal + fee, ExpiresAt = expiresAt, CreatedAt = now, UpdatedAt = now,
+                BankName = bank?.Bank, BankAccountNumber = bank?.Account, BankTransferReference = bank is null ? null : code }]
         };
         db.Orders.Add(order);
         foreach (var sale in sales) sale.CreatedAt = now;
@@ -165,8 +166,9 @@ public sealed class Checkout(SportShopDbContext db, IConfiguration config, ILogg
     {
         var bank = config["Payment:BankName"]?.Trim();
         var account = config["Payment:BankAccountNumber"]?.Trim();
-        if (string.IsNullOrEmpty(bank) || bank.Any(char.IsControl) || string.IsNullOrEmpty(account) ||
-            !account.All(char.IsAsciiDigit) || !int.TryParse(config["Payment:BankTransferTimeoutMinutes"], out var minutes) || minutes <= 0)
+        if (string.IsNullOrEmpty(bank) || bank.Length > Payment.BankNameMaxLength || bank.Any(char.IsControl) ||
+            string.IsNullOrEmpty(account) || account.Length > Payment.BankAccountNumberMaxLength || !account.All(char.IsAsciiDigit) ||
+            !int.TryParse(config["Payment:BankTransferTimeoutMinutes"], out var minutes) || minutes <= 0)
             throw ConfigurationError("Payment:BankTransfer");
         return new(bank, account, minutes);
     }

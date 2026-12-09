@@ -623,11 +623,17 @@ public class SportShopDbContext : DbContext
                 t.HasCheckConstraint("CK_Payments_RefundedAt_PaidAt",
                     "[RefundedAt] IS NULL OR [PaidAt] IS NULL OR [RefundedAt] >= [PaidAt]");
                 t.HasCheckConstraint("CK_Payments_UpdatedAt", "[UpdatedAt] >= [CreatedAt]");
+                t.HasCheckConstraint("CK_Payments_BankTransferSnapshot",
+                    "([BankName] IS NULL AND [BankAccountNumber] IS NULL AND [BankTransferReference] IS NULL) OR " +
+                    "([BankName] IS NOT NULL AND [BankAccountNumber] IS NOT NULL AND [BankTransferReference] IS NOT NULL AND [ExpiresAt] IS NOT NULL)");
             });
 
             entity.HasKey(p => p.PaymentId);
             entity.Property(p => p.PaymentStatus).HasMaxLength(20).IsRequired();
             entity.Property(p => p.TransactionCode).HasMaxLength(100);
+            entity.Property(p => p.BankName).HasMaxLength(Payment.BankNameMaxLength);
+            entity.Property(p => p.BankAccountNumber).HasMaxLength(Payment.BankAccountNumberMaxLength);
+            entity.Property(p => p.BankTransferReference).HasMaxLength(30);
 
             // Mỗi đơn tối đa 1 khoản thanh toán 'sống' trong toàn bộ lịch sử (Filtered index)
             // SQL Server không hỗ trợ IN/OR trong filtered index -> dùng <> nối AND đúng theo tài liệu

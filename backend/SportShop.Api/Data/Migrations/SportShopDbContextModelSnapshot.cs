@@ -645,6 +645,18 @@ namespace SportShop.Api.Data.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<string>("BankAccountNumber")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("BankName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("BankTransferReference")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
@@ -705,6 +717,8 @@ namespace SportShop.Api.Data.Migrations
                     b.ToTable("Payments", null, t =>
                         {
                             t.HasCheckConstraint("CK_Payments_Amount", "[Amount] >= 0");
+
+                            t.HasCheckConstraint("CK_Payments_BankTransferSnapshot", "([BankName] IS NULL AND [BankAccountNumber] IS NULL AND [BankTransferReference] IS NULL) OR ([BankName] IS NOT NULL AND [BankAccountNumber] IS NOT NULL AND [BankTransferReference] IS NOT NULL AND [ExpiresAt] IS NOT NULL)");
 
                             t.HasCheckConstraint("CK_Payments_Expired_ExpiresAt", "([PaymentStatus] = 'Expired' AND [ExpiresAt] IS NOT NULL) OR ([PaymentStatus] <> 'Expired')");
 

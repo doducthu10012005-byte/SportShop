@@ -29,6 +29,14 @@ public sealed class OrderReader(SportShopDbContext db)
     private sealed record Buyer(int UserId, string FullName);
     private record PaymentView(string MethodCode, string MethodName, string PaymentStatus, decimal Amount,
         decimal? ReceivedAmount, DateTime? ExpiresAt, bool IsOverdue, DateTime? PaidAt, DateTime? RefundedAt);
+    private sealed record BankTransferInstructions(string BankName, string AccountNumber,
+        string TransferReference, long ValidForMilliseconds);
+    private sealed record CustomerPayment : PaymentView
+    {
+        public CustomerPayment(PaymentView payment, BankTransferInstructions? instructions) : base(payment) =>
+            BankTransferInstructions = instructions;
+        public BankTransferInstructions? BankTransferInstructions { get; }
+    }
     private sealed record AdminPayment : PaymentView
     {
         public AdminPayment(PaymentView payment, string? transactionCode) : base(payment) => TransactionCode = transactionCode;
@@ -81,8 +89,9 @@ public sealed class OrderReader(SportShopDbContext db)
             pagination = new { filter.Page, filter.PageSize, totalItems, totalPages = (int)Math.Ceiling((decimal)totalItems / filter.PageSize) } };
     }
 
-    internal async Task<object> Detail(int? userId, int orderId, CancellationToken ct)
+    internal async Task<object> Detail(int? userId, int orderId, CancellationToken ct, bool includeBankTransferInstructions = false)
     {
+        var customerDetail = userId.HasValue && includeBankTransferInstructions;
         await using var tx = db.Database.CurrentTransaction == null
             ? await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct) : null;
         var order = await db.Orders.AsNoTracking().AsSplitQuery().Where(o => o.OrderId == orderId && (userId == null || o.UserId == userId))
@@ -91,7 +100,9 @@ public sealed class OrderReader(SportShopDbContext db)
                 o.RecipientName, o.RecipientPhone, o.ShippingAddress, o.Note, o.CancelReason, o.Subtotal, o.ShippingFee, o.TotalAmount,
                 payment = o.Payments.OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.PaymentId)
                     .Select(p => new { p.PaymentMethod.MethodCode, p.PaymentMethod.MethodName, p.PaymentStatus, p.Amount,
-                        p.ReceivedAmount, p.ExpiresAt, p.PaidAt, p.RefundedAt, transactionCode = userId == null ? p.TransactionCode : null }).First(),
+                        p.ReceivedAmount, p.ExpiresAt, p.PaidAt, p.RefundedAt, transactionCode = userId == null ? p.TransactionCode : null,
+                        bankName = customerDetail ? p.BankName : null, accountNumber = customerDetail ? p.BankAccountNumber : null,
+                        transferReference = customerDetail ? p.BankTransferReference : null }).First(),
                 items = o.Items.OrderBy(i => i.OrderItemId).Select(i => new { i.OrderItemId, i.VariantId,
                     i.ProductName, i.Sku, i.SizeName, i.ColorName, i.ImageUrl, i.UnitPrice, i.Quantity, i.LineTotal }).ToList(),
                 statusHistory = o.StatusHistories.OrderBy(h => h.ChangedAt).ThenBy(h => h.HistoryId)
@@ -103,6 +114,17 @@ public sealed class OrderReader(SportShopDbContext db)
         if (tx != null) await tx.CommitAsync(ct);
         var payment = new PaymentView(p.MethodCode, p.MethodName, p.PaymentStatus, p.Amount, p.ReceivedAmount,
             OptionalUtc(p.ExpiresAt), p.PaymentStatus == "Pending" && p.ExpiresAt <= now, OptionalUtc(p.PaidAt), OptionalUtc(p.RefundedAt));
+        if (customerDetail)
+        {
+            var instructions = p.MethodCode == "BANK_TRANSFER" && p.PaymentStatus == "Pending" &&
+                order.status.StatusCode is ("PENDING" or "CONFIRMED") && p.ExpiresAt is { } expiresAt && expiresAt > now &&
+                !string.IsNullOrWhiteSpace(p.bankName) && !string.IsNullOrWhiteSpace(p.accountNumber) &&
+                !string.IsNullOrWhiteSpace(p.transferReference)
+                ? new BankTransferInstructions(p.bankName, p.accountNumber, p.transferReference,
+                    (long)Math.Ceiling((expiresAt - now).TotalMilliseconds))
+                : null;
+            payment = new CustomerPayment(payment, instructions);
+        }
         return new OrderDetail(order.OrderId, order.OrderCode, order.status, order.RecipientName, order.RecipientPhone,
             order.ShippingAddress, order.Note, order.CancelReason, order.Subtotal, order.ShippingFee, order.TotalAmount,
             userId == null ? new AdminPayment(payment, p.transactionCode) : payment,
